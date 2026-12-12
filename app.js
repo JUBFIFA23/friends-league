@@ -277,6 +277,92 @@ const SEED_MATCHES = [
   { id:6, round:2, home:6, away:1, hs:null, as:null, status:"scheduled", date:"2026-09-03", events:[] },
 ].map(seedPerf);
 
+/* ══════════════════════════ RANDOM LEAGUE (สุ่มทีมใหม่ + สุ่มผลการแข่ง) ══════════════════════════ */
+const rnd = n => Math.floor(Math.random() * n);
+const pick = arr => arr[rnd(arr.length)];
+const shuffled = arr => { const a = arr.slice(); for (let i = a.length - 1; i > 0; i--) { const j = rnd(i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+// ประมาณการแจกแจงแบบ Poisson — ส่วนใหญ่ 0–3 ประตู นาน ๆ ทีได้ 5+
+const poisson = mean => { const L = Math.exp(-mean); let k = 0, p = 1; do { k++; p *= Math.random(); } while (p > L); return Math.min(k - 1, 7); };
+
+const RND_TEAM_NAMES = ["FIRE EAGLES", "NIGHT WOLVES", "STORM FC", "GOLDEN LIONS", "BLUE TIGERS", "RED DRAGONS", "IRON UNITED",
+  "SKY RANGERS", "THUNDER CITY", "SHADOW FC", "PHOENIX ATH", "COBRA SQUAD", "TITAN FC", "NOVA UNITED", "VIPER CITY", "ROCKET FC"];
+const RND_OWNERS = ["ฟ้า", "เจ", "มิ้นท์", "เอ็ม", "ไนท์", "โอ๊ต", "ปั้น", "ภู", "แบงค์", "เต้", "นิว", "ฮั้ม"];
+const RND_CLUBS = ["Arsenal", "Chelsea", "Juventus", "AC Milan", "PSG", "Atlético Madrid", "Dortmund", "Napoli", "Tottenham", "Ajax", "Benfica", "Porto"];
+const RND_KITS = ["#E4572E", "#17BEBB", "#FFC914", "#76B041", "#9B5DE5", "#F15BB5", "#00BBF9", "#FF8C42", "#2EC4B6", "#B5179E"];
+const RND_SURNAMES = ["Silva", "Costa", "Rossi", "Müller", "Dupont", "Garcia", "Santos", "Kovač", "Novak", "Petrov", "Haug", "Lindqvist",
+  "Okafor", "Mensah", "Tanaka", "Kim", "Alvarez", "Moreau", "Bianchi", "Fischer", "Nilsen", "Ferreira", "Duarte", "Hassan", "Vega",
+  "Ricci", "Sousa", "Lopez", "Weber", "Jensen", "Popov", "Ibrahim", "Delgado", "Marino", "Brandt", "Soares", "Ortiz", "Baptiste", "Lang", "Reyes",
+  "Zielinski", "Cruz", "Vidal", "Keller", "Mendes", "Torres", "Hoffman", "Bakker", "Diallo", "Navarro", "Pires", "Stein", "Rivera", "Abdi"];
+
+function randomTeams(count, existing) {
+  const used = new Set(existing.map(t => t.name));
+  const names = shuffled(RND_TEAM_NAMES.filter(n => !used.has(n)));
+  const owners = shuffled(RND_OWNERS), clubs = shuffled(RND_CLUBS), kits = shuffled(RND_KITS);
+  return Array.from({ length: count }, (_, i) => {
+    const id = uniqueId();
+    const names23 = shuffled(RND_SURNAMES);
+    const players = DEFAULT_POS.map((pos, k) => ({ id: id + "-" + (k + 1), name: names23[k % names23.length], pos, starter: k < STARTERS,
+      card: pick(CARD_TYPES).key, ovr: "", efhub: "" }));
+    return withSquad({ id, name: names[i] || ("TEAM " + (existing.length + i + 1)), owner: owners[i % owners.length],
+      club: clubs[i % clubs.length], kit: kits[i % kits.length], players });
+  });
+}
+
+// สุ่มนัดที่แข่งจบแล้ว `count` นัด: จับคู่สุ่มทีละสัปดาห์ (ทีมละไม่เกิน 1 นัด/สัปดาห์) · สุ่มสกอร์ ผู้ทำประตู แอสซิสต์ ใบเหลือง/แดง MOTM
+function randomMatches(teams, existing, count) {
+  const per = Math.floor(teams.length / 2);
+  if (per < 1) return [];
+  const rounds = Math.ceil(count / per);
+  const baseRound = existing.length ? Math.max(...existing.map(m => m.round)) + 1 : 1;
+  const lastDate = existing.map(m => m.date).filter(Boolean).sort().pop();
+  const start = new Date();
+  start.setHours(12, 0, 0, 0);
+  if (lastDate) { const d = new Date(lastDate + "T12:00"); start.setTime(d.getTime() + 7 * 864e5); }
+  else start.setDate(start.getDate() - 7 * rounds);
+  const POS_W = { CF: 6, SS: 5, LWF: 4, RWF: 4, AMF: 3.5, LMF: 2.5, RMF: 2.5, CMF: 2, DMF: 1, LB: 0.8, RB: 0.8, CB: 0.7, GK: 0.05 };
+  const out = [];
+  for (let r = 0; r < rounds && out.length < count; r++) {
+    const order = shuffled(teams);
+    const date = new Date(start); date.setDate(date.getDate() + 7 * r);
+    for (let i = 0; i < per && out.length < count; i++) {
+      const home = order[i * 2], away = order[i * 2 + 1];
+      const hs = poisson(1.5), as = poisson(1.2);
+      const events = [];
+      [[home, hs], [away, as]].forEach(([team, goals]) => {
+        const squad = team.players.filter(p => p.starter && (p.name || "").trim());
+        const pool = squad.length ? squad : namedPlayers(team);
+        if (!pool.length) return;
+        const weighted = pool.flatMap(p => Array(Math.max(1, Math.round((POS_W[p.pos] || 1) * 10))).fill(p));
+        for (let g = 0; g < goals; g++) {
+          const s = pick(weighted), mates = pool.filter(p => p.id !== s.id), a = mates.length && Math.random() < 0.65 ? pick(mates) : null;
+          events.push({ type: "goal", teamId: team.id, playerId: s.id, player: s.name, assistId: a ? a.id : "", assist: a ? a.name : "" });
+        }
+        for (let y = poisson(0.9); y > 0; y--) { const p = pick(pool); events.push({ type: "yellow", teamId: team.id, playerId: p.id, player: p.name }); }
+        if (Math.random() < 0.06) { const p = pick(pool); events.push({ type: "red", teamId: team.id, playerId: p.id, player: p.name }); }
+      });
+      const m = { id: uniqueId(), round: baseRound + r, home: home.id, away: away.id, date: isoDate(date), time: "20:00", hs, as, status: "done", events };
+      // ผลงานนักเตะ: ตัวจริงลงเล่นครบ · MOTM = คนที่ทำแต้มมากสุด (ทีมชนะได้เปรียบ)
+      const perf = {}; let best = null;
+      [home, away].forEach(team => {
+        const res = Math.sign(team === home ? hs - as : as - hs);
+        perf[team.id] = {};
+        team.players.filter(p => p.starter && (p.name || "").trim()).forEach(p => {
+          perf[team.id][p.id] = { n: p.name };
+          const sc = events.filter(e => e.type === "goal" && e.playerId === p.id).length * 2 + events.filter(e => e.type === "goal" && e.assistId === p.id).length
+            + (res > 0 ? 0.5 : 0) + Math.random() * 0.4;
+          if (!best || sc > best.sc) best = { teamId: team.id, playerId: p.id, n: p.name, sc };
+        });
+      });
+      m.perf = perf;
+      if (best) m.motm = { teamId: best.teamId, playerId: best.playerId, n: best.n };
+      m.formations = { [home.id]: home.formation, [away.id]: away.formation };
+      out.push(m);
+      void i;
+    }
+  }
+  return out;
+}
+
 /* ══════════════════════════ HELPERS: วันเวลา / motion / สี ══════════════════════════ */
 // เครื่องที่ตั้ง "ลดการเคลื่อนไหว" → ไม่เอียงการ์ด ไม่นับเลข
 const REDUCED = !!(window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches);
@@ -2642,6 +2728,38 @@ function MatchModal({ match, teams, matches, onClose, onSave, onDelete }) {
   );
 }
 
+/* ══════════════════════════ RANDOM MODAL (สุ่มทีมใหม่ + สุ่มผลการแข่ง) ══════════════════════════ */
+function RandomModal({ teamCount, onClose, onGenerate }) {
+  const [matches, setMatches] = useState(40);
+  const [newTeams, setNewTeams] = useState(0);
+  const total = teamCount + newTeams;
+  const clampN = (v, lo, hi) => Math.max(lo, Math.min(hi, parseInt(v, 10) || 0));
+  return (
+    <Modal onClose={onClose}>
+      <ModalHead kicker="แอดมิน" title="สุ่มผลการแข่งขัน" onClose={onClose} />
+      <p className="-mt-3 mb-5 text-sm leading-relaxed text-muted">สุ่มคู่แข่ง สกอร์ ผู้ทำประตู แอสซิสต์ ใบเหลือง/แดง และ MOTM แล้วบันทึกเป็นนัดที่แข่งจบแล้ว (เพิ่มต่อจากโปรแกรมเดิม ไม่ลบของเก่า)</p>
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="จำนวนนัดที่จะสุ่ม">
+          <input type="number" min="1" max="200" value={matches} aria-label="จำนวนนัด" onChange={e => setMatches(clampN(e.target.value, 0, 200))} className={INPUT} />
+        </Field>
+        <Field label="สร้างทีมใหม่ (สุ่ม)">
+          <input type="number" min="0" max="10" value={newTeams} aria-label="จำนวนทีมใหม่" onChange={e => setNewTeams(clampN(e.target.value, 0, 10))} className={INPUT} />
+        </Field>
+      </div>
+      <div className="mt-5 rounded-lg bg-accent/10 p-4 text-sm ring-1 ring-accent/25">
+        {total < 2 ? <span className="text-soft">ต้องมีอย่างน้อย 2 ทีม — เพิ่มทีมใหม่ด้านบน</span> : (
+          <><span className="font-medium text-ink">{total} ทีม</span> <span className="text-muted">→</span>{" "}
+            <span className="font-semibold text-accent">{matches} นัด · {Math.ceil(matches / Math.floor(total / 2))} สัปดาห์</span></>
+        )}
+      </div>
+      <div className="mt-6 flex justify-end gap-3">
+        <Btn onClick={onClose}>ยกเลิก</Btn>
+        <Btn variant="primary" disabled={total < 2 || matches < 1} onClick={() => onGenerate(matches, newTeams)}><Ic n="wand" size={14} /> สุ่มเลย</Btn>
+      </div>
+    </Modal>
+  );
+}
+
 /* ══════════════════════════ FIXTURE MODAL (จัดโปรแกรมอัตโนมัติ) ══════════════════════════ */
 function FixtureModal({ teams, matchCount, doneCount, onClose, onCreate }) {
   const [o, setO] = useState({ start: isoDate(new Date()), time: "20:00", gap: 7, double: false });
@@ -3686,6 +3804,7 @@ function FriendsLeague() {
   const [profileId, setProfileId]     = useState(null);
   const [matchEdit, setMatchEdit]     = useState(null);   // {} = เพิ่มนัดใหม่ · match = แก้นัด
   const [fixtureOpen, setFixtureOpen]     = useState(false);
+  const [randomOpen, setRandomOpen]       = useState(false);
   const [clearOpen, setClearOpen]         = useState(false);
   // แอปบนมือถือ (PWA): installEvt = สัญญาณติดตั้งของ Chrome/Android (index.html เก็บไว้ให้ตั้งแต่ก่อนแอปโหลด)
   const [installOpen, setInstallOpen] = useState(false);
@@ -4114,6 +4233,16 @@ function FriendsLeague() {
     setMatchEdit(null);
   };
 
+  // แอดมิน: สุ่มทีมใหม่ (ถ้าต้องการ) + สุ่มผลการแข่ง แล้วเพิ่มต่อจากข้อมูลเดิม
+  const generateRandom = (count, newTeamCount) => {
+    const added = randomTeams(newTeamCount, teams);
+    const all = [...teams, ...added];
+    setTeams(ts => [...ts, ...added]);
+    setMatches(ms => [...ms, ...randomMatches(all, ms, count)]);
+    setRandomOpen(false);
+    setTab("matches");
+  };
+
   const createFixtures = o => {
     setMatches(buildFixtures(teams, o));
     setFixtureOpen(false);
@@ -4509,6 +4638,7 @@ function FriendsLeague() {
                 <div className="flex flex-wrap gap-2">
                   <Btn variant="primary" onClick={() => setMatchEdit({})}><Ic n="plus" size={14} /> เพิ่มนัดเอง</Btn>
                   <Btn onClick={() => setFixtureOpen(true)}><Ic n="wand" size={14} /> จัดโปรแกรมอัตโนมัติ</Btn>
+                  <Btn onClick={() => setRandomOpen(true)}><Ic n="wand" size={14} /> สุ่มผลการแข่ง</Btn>
                 </div>
               ) : null} />
 
@@ -4629,6 +4759,7 @@ function FriendsLeague() {
         <FixtureModal teams={teams} matchCount={matches.length} doneCount={done.length}
           onClose={() => setFixtureOpen(false)} onCreate={createFixtures} />
       )}
+      {randomOpen && <RandomModal teamCount={teams.length} onClose={() => setRandomOpen(false)} onGenerate={generateRandom} />}
       {shareBlob && <ShareModal blob={shareBlob} onClose={() => setShareBlob(null)} />}
       {cloudErr && (
         <div role="alert" className="fixed inset-x-4 bottom-4 z-[60] mx-auto flex max-w-md items-start gap-2 rounded-xl bg-surface px-4 py-3 text-sm text-loss shadow-2xl ring-1 ring-loss/40">
